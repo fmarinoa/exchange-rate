@@ -1,0 +1,8 @@
+[package]
+name = "xr"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+fetch = { version = "0.23.1", features = ["tokio", "tls"] }
+tokio = { version = "1", features = ["macros", "rt"] }

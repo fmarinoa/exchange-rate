@@ -14,22 +14,22 @@ concurrency:
 
 jobs:
   update:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        # actions/checkout v7.0.1
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install xr
+        run: cargo install --path . --locked
 
       - name: Run exchange-rate check
         run: ./check.sh
 
       - name: Fetch and append today's SUNAT rate
-        env:
-          XR_CSV: ${{ github.workspace }}/history.csv
+        # xr solo consulta; record.sh alerta y agrega la fila si la fecha no existe
         run: |
-          ./xr 100 > "$RUNNER_TEMP/xr.txt"
+          row=$(xr --oneline)
+          { echo "$row"; ./record.sh "$row"; } > "$RUNNER_TEMP/xr.txt"
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/xr.txt"
 
       - name: Commit and push CSV update

@@ -1,42 +1,53 @@
 #!/bin/sh
-# Check de xr sin red: cálculo, dedup del CSV, respuesta inválida y monto inválido.
+# Check sin red: xr (cálculo, --oneline, respuesta y uso inválidos) y record.sh (alerta, dedup, fila inválida).
 set -eu
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
+# binario del código actual, no el xr instalado en PATH (puede estar viejo)
+cargo build --release -q || fail "build"
+xr=target/release/xr
 
 printf '21/11/2026|3.447|3.453|\n' > "$tmp/ok.txt"
 printf '<html>error</html>\n' > "$tmp/bad.txt"
-ok() { XR_URL="file://$tmp/ok.txt" XR_CSV="$tmp/history.csv" ./xr "$@"; }
+ok() { XR_URL="file://$tmp/ok.txt" "$xr" "$@"; }
 
-out=$(ok 100)
-echo "$out" | grep -q '^100.00 USD -> 344.70 PEN$' || fail "USD -> PEN"
-echo "$out" | grep -q '^100.00 PEN -> 28.96 USD$' || fail "PEN -> USD"
+out=$(ok)
+echo "$out" | grep -q '^100.00 USD -> 344.70 PEN$' || fail "USD -> PEN con monto por defecto"
+echo "$out" | grep -q '^100.00 PEN -> 28.96 USD$' || fail "PEN -> USD con monto por defecto"
+ok --simulate 250.50 | grep -q '^250.50 USD -> 863.47 PEN$' || fail "--simulate 250.50"
+[ "$(ok --oneline)" = "21/11/2026,3.447,3.453" ] || fail "--oneline"
+
+code=0; XR_URL="file://$tmp/bad.txt" "$xr" 2>/dev/null || code=$?
+[ "$code" -eq 1 ] || fail "respuesta inválida debe salir con 1 (salió $code)"
+
+# $a sin comillas a propósito: cada caso son varios argumentos
+for a in '--simulate abc' '--simulate 0' '--simulate' '100'; do
+  code=0; ok $a 2>/dev/null || code=$?
+  [ "$code" -eq 2 ] || fail "'xr $a' debe salir con 2 (salió $code)"
+done
+
+row=21/11/2026,3.447,3.453
+out=$(./record.sh "$row" "$tmp/h.csv")
 if echo "$out" | grep -q ALERTA; then fail "sin alerta con menos de 20 filas"; fi
+./record.sh "$row" "$tmp/h.csv" > /dev/null
+[ "$(cat "$tmp/h.csv")" = "sunat_date,buy,sell
+$row" ] || fail "CSV con header + 1 fila tras 2 corridas"
 
 # 20 filas con sell 3.500, la última con sell $1
 win() {
   awk -v low="$1" 'BEGIN { print "sunat_date,buy,sell"
     for (i = 1; i <= 20; i++) printf "%02d/10/2026,3.490,%s\n", i, (i == 20 ? low : "3.500") }' > "$tmp/w.csv"
-  XR_URL="file://$tmp/ok.txt" XR_CSV="$tmp/w.csv" ./xr
+  ./record.sh "$row" "$tmp/w.csv"
 }
 out=$(win 3.500)
 echo "$out" | grep -q '^ALERTA: venta 3.453 < mín 20 días 3.500$' || fail "alerta si venta < mín 20 días"
 out=$(win 3.400)
 if echo "$out" | grep -q ALERTA; then fail "sin alerta si venta >= mín 20 días"; fi
 
-ok 100 > /dev/null
-[ "$(cat "$tmp/history.csv")" = "sunat_date,buy,sell
-21/11/2026,3.447,3.453" ] || fail "CSV con header + 1 fila tras 2 corridas"
-
-code=0; XR_URL="file://$tmp/bad.txt" XR_CSV="$tmp/bad.csv" ./xr 2>/dev/null || code=$?
-[ "$code" -eq 1 ] || fail "respuesta inválida debe salir con 1 (salió $code)"
-[ ! -e "$tmp/bad.csv" ] || fail "respuesta inválida no debe escribir CSV"
-
-for a in abc 0; do
-  code=0; ok "$a" 2>/dev/null || code=$?
-  [ "$code" -eq 2 ] || fail "monto '$a' debe salir con 2 (salió $code)"
-done
+code=0; ./record.sh '' "$tmp/bad.csv" 2>/dev/null || code=$?
+[ "$code" -eq 1 ] || fail "fila inválida debe salir con 1 (salió $code)"
+[ ! -e "$tmp/bad.csv" ] || fail "fila inválida no debe escribir CSV"
 
 echo ok
