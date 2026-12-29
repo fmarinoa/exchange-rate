@@ -5,7 +5,7 @@ set -eu
 export LC_ALL=C # punto decimal en awk sin importar el locale
 
 row=${1-}
-csv=${2:-$(dirname "$0")/history.csv}
+csv=${2:-$(dirname "$0")/../history.csv}
 days=20 # ventana de la alerta, en filas del CSV (~días hábiles)
 
 printf '%s\n' "$row" | grep -Eq '^[0-9]{2}/[0-9]{2}/[0-9]{4},[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$' ||

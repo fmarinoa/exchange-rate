@@ -23,13 +23,13 @@ jobs:
         run: cargo install --path . --locked
 
       - name: Run exchange-rate check
-        run: ./check.sh
+        run: ./scripts/check.sh
 
       - name: Fetch and append today's SUNAT rate
         # xr solo consulta; record.sh alerta y agrega la fila si la fecha no existe
         run: |
           row=$(xr --oneline)
-          { echo "$row"; ./record.sh "$row"; } > "$RUNNER_TEMP/xr.txt"
+          { echo "$row"; ./scripts/record.sh "$row"; } > "$RUNNER_TEMP/xr.txt"
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/xr.txt"
 
       - name: Commit and push CSV update

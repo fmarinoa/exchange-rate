@@ -1,12 +1,12 @@
 # exchange-rate
 
-Comando on-demand (`xr`) que consulta el tipo de cambio SUNAT y simula la conversión USD ⇄ PEN. Solo imprime: el histórico de tasas en CSV lo mantiene CI con `record.sh`.
+Comando on-demand (`xr`) que consulta el tipo de cambio SUNAT y simula la conversión USD ⇄ PEN. Solo imprime (salvo `xr setup`, que guarda la URL a consultar): el histórico de tasas en CSV lo mantiene CI con `scripts/record.sh`.
 
 ## Stack
 
-Rust (`src/main.rs`) con el crate [`fetch`](https://docs.rs/fetch) (Tokio + rustls). `cargo install --path .` lo instala como binario `xr` en `~/.cargo/bin`, que rustup deja en el PATH. Cada corrida tarda ~70 ms.
+Rust (`src/`: `main.rs` orquesta, `cli.rs` flags, `config.rs` `xr setup`, `sunat.rs` fuente) con los crates [`fetch`](https://docs.rs/fetch) (Tokio + rustls) y [`clap`](https://docs.rs/clap) (flags con derive). `cargo install --path .` lo instala como binario `xr` en `~/.cargo/bin`, que rustup deja en el PATH. Cada corrida tarda ~70 ms.
 
-`record.sh` (POSIX `sh` + awk) agrega la fila al CSV y calcula la alerta.
+`scripts/record.sh` (POSIX `sh` + awk) agrega la fila al CSV y calcula la alerta.
 
 - **Requisito:** toolchain Rust (`rustup`) en macOS o Linux.
 
@@ -49,10 +49,14 @@ Redondeo a 2 decimales con `{:.2}` sobre `f64`. Sirve para simular, no para cont
 cargo install --path .   # compila (~40 s) e instala xr; repetir tras cambiar el código
 xr                       # simula con monto 100 por defecto
 xr --simulate 250.50     # monto a simular
-xr --oneline             # solo la fila del CSV: sunat_date,buy,sell
+xr --oneline             # solo la fila del CSV: sunat_date,buy,sell (no combina con --simulate)
+xr --help                # uso y flags
+xr setup --url URL       # guarda la URL a consultar en ~/.config/xr/url
+xr setup                 # igual, pero la pide por stdin (Enter vacío: sin cambios)
+xr setup --default       # vuelve toda la configuración a su default (URL de SUNAT)
 ```
 
-Cualquier otro argumento termina con `exit 2` y muestra el uso.
+Un argumento o monto inválido termina con `exit 2` y muestra el error de `clap`.
 
 ## Salida
 
@@ -91,12 +95,12 @@ Las filas 26/10/2026 a 20/11/2026 se cargaron desde la API del BCRP (series `PD0
 
 **`xr`**
 
-1. Lee `--simulate MONTO` (default `100`) y `--oneline`. Valida el monto: `N` o `N.N` y > 0 (rechaza `1e3`, `inf`, `+5`, `.5`). Si no, `exit 2`.
-2. GET con `fetch`: falla con HTTP ≥ 400. Defaults del crate: timeout de 10 s por intento, hasta 3 reintentos (5xx, 429, timeouts) y 30 s en total, sin contar la lectura del body. Si `XR_URL` es `file://…`, se lee con `std::fs` (`fetch` no soporta `file://`).
+1. `clap` (derive) lee `--simulate MONTO` (default `100`), `--oneline`, `--help` y `--version`. El monto pasa por un `value_parser` propio: `N` o `N.N` y > 0 (rechaza `1e3`, `inf`, `+5`, `.5`). Uso inválido: `exit 2`. `xr setup` guarda o borra la config y termina; no consulta SUNAT.
+2. URL: `XR_URL` del entorno, si no la guardada con `xr setup`, si no la de SUNAT. GET con `fetch`: falla con HTTP ≥ 400. Defaults del crate: timeout de 10 s por intento, hasta 3 reintentos (5xx, 429, timeouts) y 30 s en total, sin contar la lectura del body. Si la URL es `file://…`, se lee con `std::fs` (`fetch` no soporta `file://`).
 3. Quita `\r` y `\n`, luego valida `dd/mm/yyyy|N.N|N.N|`. Si falla el paso 2 o 3: mensaje a stderr y `exit 1`.
 4. Con `--oneline` imprime `sunat_date,buy,sell`; si no, calcula e imprime la simulación.
 
-**`record.sh ROW [CSV]`** (CSV por defecto: `history.csv` junto al script)
+**`record.sh ROW [CSV]`** (CSV por defecto: `history.csv` en la raíz del repo)
 
 1. Valida `dd/mm/yyyy,N.N,N.N`. Si no, `exit 1` y **no escribe en el CSV** (para no ensuciar el histórico).
 2. Compara `sell` contra el mínimo de las últimas 20 filas con otra fecha e imprime `ALERTA: …` si es menor.
@@ -106,40 +110,47 @@ Las filas 26/10/2026 a 20/11/2026 se cargaron desde la API del BCRP (series `PD0
 
 | Variable | Default | Uso |
 |---|---|---|
-| `XR_URL` | URL SUNAT | Override para el check (`file://` con fixture) |
+| `XR_URL` | URL guardada con `xr setup`, o SUNAT | Override para el check (`file://` con fixture). Gana sobre la URL guardada |
+| `XDG_CONFIG_HOME` | `~/.config` | Carpeta base de la config de `xr setup` (`xr/url`) |
 
 ## Estructura
 
 ```
 exchange-rate/
 ├── README.md
-├── Cargo.toml    # deps: fetch, tokio
+├── Cargo.toml    # deps: fetch, tokio, clap
 ├── Cargo.lock
-├── src/main.rs   # xr: SUNAT + simulación, sin archivos
-├── record.sh     # alerta + append idempotente al CSV
-├── check.sh      # check de xr y record.sh, sin red
+├── src/
+│   ├── main.rs   # xr: orquesta y simula
+│   ├── cli.rs    # flags y subcomandos (clap derive)
+│   ├── config.rs # xr setup: URL en ~/.config/xr/url y precedencia
+│   └── sunat.rs  # GET/file:// + validación de la fila SUNAT
+├── scripts/
+│   ├── record.sh # alerta + append idempotente al CSV
+│   └── check.sh  # check de xr y record.sh, sin red
 └── history.csv   # histórico versionado y actualizado por GitHub Actions
 ```
 
 ## Check
 
-`check.sh` compila con `cargo build --release` y prueba `target/release/xr`: el código actual, no el `xr` instalado, que puede estar desactualizado. Con un fixture `21/11/2026|3.447|3.453|` vía `XR_URL=file://…` verifica:
+`scripts/check.sh` compila con `cargo build --release` y prueba `target/release/xr`: el código actual, no el `xr` instalado, que puede estar desactualizado. Con un fixture `21/11/2026|3.447|3.453|` vía `XR_URL=file://…` verifica:
 
 - `xr` imprime `344.70 PEN` y `28.96 USD` por defecto, y `863.47 PEN` con `--simulate 250.50`
 - `xr --oneline` imprime `21/11/2026,3.447,3.453`
 - un fixture con formato inválido termina con `exit 1`
-- `--simulate abc`, `--simulate 0`, `--simulate` sin valor y un argumento posicional terminan con `exit 2`
+- `--simulate abc`, `--simulate 0`, `--simulate` sin valor, un argumento posicional y `--oneline` con `--simulate` o con `setup` terminan con `exit 2`
+- `xr setup`: `--url` e interactivo guardan la URL, Enter vacío la mantiene, `XR_URL` del entorno le gana, `--default` borra la config, y una URL inválida termina con `exit 2`. Usa `XDG_CONFIG_HOME` temporal: no toca `~/.config`
 - `record.sh`: dos corridas con la misma fecha dejan el CSV con header + 1 fila
 - `record.sh`: alerta solo con 20 filas previas y `sell` menor al mínimo; sin alerta si hay menos filas o el mínimo es menor
 - `record.sh`: una fila inválida termina con `exit 1` y no escribe en el CSV
 
 ```sh
-./check.sh   # imprime "ok" o "FAIL: <caso>"
+./scripts/check.sh   # imprime "ok" o "FAIL: <caso>"
 ```
 
 ## GitHub Action
 
-El workflow `.github/workflows/update-exchange-rate.yml` consulta SUNAT de lunes a viernes a las 16:00 UTC (11:00 Lima). Instala `xr` con `cargo install --path . --locked` (sin cache, ~1 min) y ejecuta el check sin red, que reusa ese build. Luego corre `row=$(xr --oneline)` y `./record.sh "$row"`, que agrega la tasa al CSV solo si la fecha aún no existe. También puede ejecutarse manualmente desde la pestaña **Actions**.
+El workflow `.github/workflows/update-exchange-rate.yml` consulta SUNAT de lunes a viernes a las 16:00 UTC (11:00 Lima). Instala `xr` con `cargo install --path . --locked` (sin cache, ~1 min) y ejecuta el check sin red, que reusa ese build. Luego corre `row=$(xr --oneline)` y `./scripts/record.sh "$row"`, que agrega la tasa al CSV solo si la fecha aún no existe. También puede ejecutarse manualmente desde la pestaña **Actions**.
 
 Si el commit agregó una fila y `record.sh` imprimió `ALERTA`, envía la fila y la alerta por WhatsApp con [CallMeBot](https://www.callmebot.com/). Requiere los secrets `CALLMEBOT_PHONE` y `CALLMEBOT_APIKEY`. CallMeBot responde 2xx aun con apikey inválida, así que el éxito se valida buscando `Message queued` en la respuesta; si no aparece, el job falla. La respuesta no se imprime porque incluye el teléfono y el repo es público.
 
